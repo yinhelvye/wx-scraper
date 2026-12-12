@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { ReactNode } from "react";
+import { ReactNode, useState } from "react";
 
 const navItems = [
   { href: "/admin", label: "控制台" },
@@ -16,13 +16,33 @@ const navItems = [
 type AdminShellProps = {
   title: string;
   subtitle?: string;
-  onLogout: () => void;
+  onLogoutConfirmed: () => void;
   actions?: ReactNode;
   children: ReactNode;
 };
 
-export function AdminShell({ title, subtitle, onLogout, actions, children }: AdminShellProps) {
+export function AdminShell({ title, subtitle, onLogoutConfirmed, actions, children }: AdminShellProps) {
   const pathname = usePathname();
+  const [logoutState, setLogoutState] = useState<"idle" | "pending" | "failed">("idle");
+
+  const handleLogout = async () => {
+    setLogoutState("pending");
+    try {
+      const response = await fetch("/api/admin/logout", {
+        method: "POST",
+        credentials: "include",
+        signal: AbortSignal.timeout?.(10000),
+      });
+      if (!response.ok || (await response.json())?.success !== true) {
+        setLogoutState("failed");
+        return;
+      }
+    } catch {
+      setLogoutState("failed");
+      return;
+    }
+    onLogoutConfirmed();
+  };
 
   return (
     <div className="min-h-screen bg-[linear-gradient(165deg,#f8fafc,#eef2ff_60%,#fff7ed)] p-4 md:p-6">
@@ -35,9 +55,16 @@ export function AdminShell({ title, subtitle, onLogout, actions, children }: Adm
             </div>
             <div className="flex items-center gap-2">
               {actions}
-              <Button variant="outline" onClick={onLogout}>退出登录</Button>
+              <Button variant="outline" onClick={handleLogout} disabled={logoutState === "pending"}>
+                {logoutState === "pending" ? "正在退出..." : "退出登录"}
+              </Button>
             </div>
           </div>
+          {logoutState === "failed" && (
+            <p role="alert" className="text-sm text-red-600">
+              服务端会话撤销未确认，当前会话可能仍然有效。请再次点击“退出登录”重试。
+            </p>
+          )}
 
           <div className="flex flex-wrap items-center gap-2">
             {navItems.map((item) => {

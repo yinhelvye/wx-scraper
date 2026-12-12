@@ -130,11 +130,7 @@ export default function ExtractRecordsAdminPage() {
     }
   };
 
-  const handleLogout = async () => {
-    await fetch("/api/admin/logout", {
-      method: "POST",
-      credentials: "include",
-    });
+  const handleLogoutConfirmed = () => {
     setAuthed(false);
     setData({ items: [], page: 1, pageSize, total: 0 });
   };
@@ -176,7 +172,7 @@ export default function ExtractRecordsAdminPage() {
     <AdminShell
       title="模板提取记录"
       subtitle="仅显示新任务。写入待确认时请先人工核对，避免重复交付。"
-      onLogout={handleLogout}
+      onLogoutConfirmed={handleLogoutConfirmed}
       actions={<Button variant="outline" onClick={() => loadRecords(1)} disabled={loading}>刷新</Button>}
     >
       <div className="max-w-7xl mx-auto space-y-4">

@@ -231,11 +231,7 @@ export default function AccessCodeAdminPage() {
     }
   };
 
-  const handleLogout = async () => {
-    await fetch("/api/admin/logout", {
-      method: "POST",
-      credentials: "include",
-    });
+  const handleLogoutConfirmed = () => {
     setAuthed(false);
     setCodes([]);
     setIssued("");
@@ -278,7 +274,7 @@ export default function AccessCodeAdminPage() {
     <AdminShell
       title="访问码管理"
       subtitle="创建与维护访问码，控制使用策略"
-      onLogout={handleLogout}
+      onLogoutConfirmed={handleLogoutConfirmed}
       actions={
         <Button variant="outline" onClick={() => loadCodes()} disabled={listLoading}>
           {listLoading ? "刷新中..." : "刷新"}

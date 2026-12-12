@@ -85,14 +85,6 @@ export default function AdminHomePage() {
     }
   };
 
-  const handleLogout = async () => {
-    await fetch("/api/admin/logout", {
-      method: "POST",
-      credentials: "include",
-    });
-    setAuthed(false);
-  };
-
   if (checking) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 text-slate-600">
@@ -131,7 +123,7 @@ export default function AdminHomePage() {
     <AdminShell
       title="管理控制台"
       subtitle="统一管理访问码、提取记录和自动登录"
-      onLogout={handleLogout}
+      onLogoutConfirmed={() => setAuthed(false)}
     >
       <div className="max-w-6xl mx-auto">
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

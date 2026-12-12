@@ -188,8 +188,7 @@ export default function AutoLoginAdminPage() {
     }
   };
 
-  const handleLogout = async () => {
-    await fetch("/api/admin/logout", { method: "POST", credentials: "include" });
+  const handleLogoutConfirmed = () => {
     setAuthed(false);
     setHistoryItems([]);
     setCookies([]);
@@ -273,7 +272,7 @@ export default function AutoLoginAdminPage() {
     <AdminShell
       title="定时登录管理"
       subtitle="配置每日登录刷新并追踪执行结果"
-      onLogout={handleLogout}
+      onLogoutConfirmed={handleLogoutConfirmed}
       actions={<Button variant="outline" onClick={loadAll}>刷新</Button>}
     >
       <div className="max-w-7xl mx-auto space-y-4">

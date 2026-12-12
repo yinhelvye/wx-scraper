@@ -6,7 +6,7 @@ export function POST(request: Request) {
   return api(async () => {
     await revoke(request);
     const response = NextResponse.json({ success: true });
-    response.cookies.delete(ADMIN_SESSION_COOKIE);
+    response.cookies.delete({ name: ADMIN_SESSION_COOKIE, path: "/" });
     return response;
   });
 }

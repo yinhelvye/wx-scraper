@@ -26,7 +26,15 @@ export async function issueSession(input: string) {
 
 export async function revoke(request: Request) {
   const value = session(request);
-  if (value) await db().del(key(value));
+  if (!value) return;
+  try {
+    const deleted = await db().del(key(value));
+    // SDK 超时可能返回空对象。单键 DEL 只有删除成功或确认键不存在两种有效回执。
+    if (deleted === 1 || deleted === 0) return;
+  } catch {
+    // 请求异常时删除也可能已经提交，保留 Cookie 以便幂等重试。
+  }
+  throw new Failure(503, "服务端会话撤销未确认，请重试退出登录");
 }
 
 export async function isAdminRequest(request: Request) {

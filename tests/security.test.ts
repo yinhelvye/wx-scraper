@@ -20,6 +20,8 @@ import { GET as list } from "../src/app/api/access-code/list/route";
 import { PATCH as update, DELETE as remove } from "../src/app/api/access-code/manage/route";
 import { POST as check } from "../src/app/api/access-code/check/route";
 import { POST as submit } from "../src/app/api/tasks/route";
+import { POST as logout } from "../src/app/api/admin/logout/route";
+import { GET as me } from "../src/app/api/admin/me/route";
 import { issueSession, isAdminRequest, revoke, ADMIN_SESSION_COOKIE } from "../src/lib/adminAuth";
 
 let store: Memory;
@@ -319,8 +321,11 @@ test("计划按东八区跨日，配置版本冲突拒绝，单个渠道失败�
   assert.ok((await run("scheduled", http)).skipped);
 });
 
+function auth(value: string, method = "GET") {
+  return new Request("https://app.invalid", { method, headers: { cookie: ADMIN_SESSION_COOKIE + "=" + value } });
+}
+
 test("管理员会话随机、限时且可独立撤销", async () => {
-  const auth = (value: string) => new Request("https://app.invalid", { headers: { cookie: ADMIN_SESSION_COOKIE + "=" + value } });
   const a = await issueSession(sentinel);
   const b = await issueSession(sentinel);
   assert.notEqual(a, b);
@@ -330,6 +335,68 @@ test("管理员会话随机、限时且可独立撤销", async () => {
   assert.ok(await isAdminRequest(auth(b)));
   assert.equal([...store.ttl.values()][0], 604800000);
   assert.equal(await db().get("missing"), null);
+});
+
+async function checkSession(token: string, authenticated: boolean) {
+  const response = await me(auth(token));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { success: true, authenticated });
+  assert.equal((await list(auth(token))).status, authenticated ? 200 : 401);
+}
+
+async function checkLogout(token: string, confirmed: boolean) {
+  const response = await logout(auth(token, "POST"));
+  assert.equal(response.status, confirmed ? 200 : 503);
+  const body = await response.json();
+  if (confirmed) {
+    assert.deepEqual(body, { success: true });
+    const cookie = response.headers.get("set-cookie") ?? "";
+    assert.ok(cookie.startsWith(ADMIN_SESSION_COOKIE + "=;"));
+    assert.match(cookie, /Path=\/(?:;|$)/i);
+    assert.match(cookie, /Expires=Thu, 01 Jan 1970 00:00:00 GMT/i);
+  } else {
+    assert.equal(response.headers.get("set-cookie"), null);
+    assert.equal(body.success, false);
+    assert.match(body.error, /服务端.*撤销未确认.*重试/);
+    safe(body);
+  }
+}
+
+test("管理员退出拒绝超时空对象及其他非法回执，不清 Cookie，原会话仍可重试", async () => {
+  const token = await issueSession(sentinel);
+  const command = store.command.bind(store);
+  for (const result of [{}, "1", "0", true, false, null, 2, -1, 0.5]) {
+    store.command = (cmd, args) => cmd.toUpperCase() === "DEL" ? result : command(cmd, args);
+    await checkLogout(token, false);
+    await checkSession(token, true);
+  }
+  store.command = command;
+  await checkLogout(token, true);
+  await checkSession(token, false);
+});
+
+test("管理员退出删除前异常可恢复，DEL 返回 1 和重复退出返回 0 均确认，独立会话不受影响", async () => {
+  const token = await issueSession(sentinel);
+  const other = await issueSession(sentinel);
+  store.fail = cmd => cmd === "DEL";
+  await checkLogout(token, false);
+  await checkSession(token, true);
+  store.fail = () => false;
+  await checkLogout(token, true);
+  await checkSession(token, false);
+  await checkLogout(token, true);
+  await checkSession(token, false);
+  await checkSession(other, true);
+});
+
+test("管理员退出删除已提交但回执丢失时仍报未确认，重试确认键已不存在", async () => {
+  const token = await issueSession(sentinel);
+  store.after = cmd => { if (cmd === "DEL") throw Error("回执丢失"); };
+  await checkLogout(token, false);
+  await checkSession(token, false);
+  store.after = () => {};
+  await checkLogout(token, true);
+  await checkSession(token, false);
 });
 
 test("相同远端模板只能绑定首个任务，第二个任务不转交", async () => {
