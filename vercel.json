@@ -2,7 +2,7 @@
   "crons": [
     {
       "path": "/api/auto-login/tick",
-      "schedule": "0 9 * * *"
+      "schedule": "*/5 * * * *"
     }
   ]
 } 

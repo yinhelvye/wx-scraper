@@ -1,140 +1,106 @@
-import { Redis } from '@upstash/redis';
+import { randomUUID } from "node:crypto";
+import { db, digest, Failure, limit, required, withLease } from "./security";
+import { jsonReply, origins, requestSite, type Channel, type Transport } from "./upstream";
 
-// 初始化Redis客户端
-const redis = new Redis({
-  // url: 'https://light-pheasant-31145.upstash.io',
-  // url: 'https://steady-seahorse-10111.upstash.io',
-  url: 'https://prepared-ringtail-38825.upstash.io',
-  // token: 'AXmpAAIjcDFkY2Y0NzAxZDc4MzA0OGYxYTE1ZjViMjVlYjczYzM0MXAxMA',
-  // token: 'ASd_AAIjcDE1OGQ5Y2MxMzI5MDM0N2M3ODRhY2YwOWY2YzQ4Nzc2YXAxMA',
-  token: 'AZepAAIncDIxMWNlMDUwZjA2NzA0YjRlYjgyMjY1MmUzYmM2OTZlZnAyMzg4MjU',
-});
+export function account(channel: Channel) {
+  const login = required(channel === "135" ? "LOGIN_135_EMAIL" : "LOGIN_96_PHONE");
+  const password = required(`LOGIN_${channel}_PASSWORD`);
+  const authName = channel === "135" ? "MIAOCMS2[Auth]" : required("LOGIN_96_AUTH_COOKIE_NAME");
+  if (!/^[\w.\[\]-]+$/.test(authName)) throw new Failure(503, "登录配置无效");
+  const id = digest("account", [channel, login]);
+  return { channel, id, login, password, authName, key: "wx:login:" + id };
+}
 
-// 定义渠道类型
-export type Channel = '135' | '96' | 'xiumi';
+type Account = ReturnType<typeof account>;
+type Session = { value: string; version: string; timestamp: number; expiresAt: number };
 
-// 获取cookie键名
-const getCookieKey = (channel: Channel): string => `wx_editor_cookies_${channel}`;
-
-// cookie有效期（秒）
-const COOKIE_TTL = 24 * 60 * 60; // 24小时
-
-// 存储cookie到Redis
-export async function storeCookies(cookies: string[], channel: Channel = '135'): Promise<void> {
-  if (cookies && cookies.length > 0) {
-    try {
-      const cookieData = {
-        cookies,
-        timestamp: Date.now()
-      };
-      
-      const key = getCookieKey(channel);
-      
-      // 存储到Redis，并设置过期时间
-      await redis.set(key, cookieData);
-      await redis.expire(key, COOKIE_TTL);
-      
-      console.log(`成功将${channel}的Cookie存储到Redis`);
-    } catch (error) {
-      console.error(`存储${channel}的Cookie到Redis失败:`, error);
+function candidate(user: Account, lines: string[]): Session {
+  const fields = new Map<string, string>();
+  const timestamp = Date.now();
+  let expiresAt = timestamp + 86400000;
+  const host = new URL(origins[user.channel]).hostname;
+  for (const line of lines) {
+    const [pair, ...attrs] = line.split(";").map(x => x.trim());
+    const equal = pair.indexOf("=");
+    if (equal < 1) continue;
+    const name = pair.slice(0, equal);
+    const value = pair.slice(equal + 1);
+    if (!/^[\w.\[\]-]+$/.test(name) || !/^[\x21-\x7e]*$/.test(value) || value.includes(",")) continue;
+    const attr = new Map(attrs.map(x => {
+      const [k, v] = x.split("=");
+      return [k.toLowerCase(), v];
+    }));
+    const domain = attr.get("domain")?.toLowerCase().replace(/^\./, "");
+    if (domain && domain !== host && domain !== host.slice(host.indexOf(".") + 1)) continue;
+    if (attr.get("path") !== "/") continue;
+    const until = attr.has("max-age") ? timestamp + Number(attr.get("max-age")) * 1000
+      : attr.has("expires") ? Date.parse(attr.get("expires")!) : expiresAt;
+    if (!value || value === "deleted" || !(until > timestamp)) fields.delete(name);
+    else {
+      fields.set(name, value);
+      expiresAt = Math.min(expiresAt, until);
     }
   }
+  if (!fields.has(user.authName) || expiresAt - timestamp < 60000) throw new Failure(502, "缺少有效登录凭据");
+  const value = [...fields].map(([k, v]) => k + "=" + v).join("; ");
+  return { value, version: randomUUID(), timestamp, expiresAt };
 }
 
-// 从Redis获取cookie
-export async function getCookies(channel: Channel = '135'): Promise<string[]> {
-  try {
-    const key = getCookieKey(channel);
-    
-    // 从Redis获取数据
-    const data = await redis.get<{
-      cookies: string[];
-      timestamp: number;
-    }>(key);
-    
-    if (!data) {
-      console.log(`Redis中未找到${channel}的Cookie数据`);
-      return [];
-    }
-    const cookieData = data
-    console.log("cookieData", cookieData);
-    // 检查cookie是否过期（虽然Redis有TTL，这里做双重检查）
-    if (Date.now() - cookieData.timestamp > COOKIE_TTL * 1000) {
-      console.log(`${channel}的Cookie已过期，从Redis删除`);
-      await clearCookies(channel);
-      return [];
-    }
-    
-    console.log(`从Redis成功获取${channel}的Cookie`);
-    return cookieData.cookies;
-  } catch (error) {
-    console.error(`从Redis获取${channel}的Cookie失败:`, error);
-    return [];
-  }
+async function cached(key: string): Promise<Session | null> {
+  const raw = await db().get<string>(key);
+  if (raw === null) return null;
+  const session: Session = JSON.parse(raw);
+  if (!session.value || !session.version || !Number.isFinite(session.expiresAt)) throw new Failure(503, "缓存异常");
+  return session.expiresAt > Date.now() + 15000 ? session : null;
 }
 
-export async function getCookieDetail(channel: Channel = '135'): Promise<{
-  channel: Channel;
-  cookies: string[];
-  timestamp: number;
-} | null> {
-  try {
-    const key = getCookieKey(channel);
-    const data = await redis.get<{
-      cookies: string[];
-      timestamp: number;
-    }>(key);
-
-    if (!data) {
-      return null;
-    }
-
-    return {
-      channel,
-      cookies: data.cookies || [],
-      timestamp: data.timestamp || 0,
-    };
-  } catch (error) {
-    console.error(`读取${channel}的Cookie详情失败:`, error);
-    return null;
-  }
+export async function summary(channel: Channel) {
+  const session = await cached(account(channel).key);
+  return { channel, timestamp: session?.timestamp, expiresAt: session?.expiresAt };
 }
 
-export async function listCookieDetails(channels: Channel[] = ['135', '96']): Promise<Array<{
-  channel: Channel;
-  cookies: string[];
-  timestamp: number;
-}>> {
-  const result = await Promise.all(channels.map((channel) => getCookieDetail(channel)));
-  return result.filter((item): item is { channel: Channel; cookies: string[]; timestamp: number } => item !== null);
+export async function invalidate(user: Account, session: Session) {
+  await db().eval(`
+    if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
+    return 0
+  `, [user.key], [JSON.stringify(session)]);
 }
 
-// 检查是否有有效的cookie
-export async function hasCookies(channel: Channel = '135'): Promise<boolean> {
-  const cookies = await getCookies(channel);
-  return cookies.length > 0;
-}
-
-// 清除Redis中的cookie
-export async function clearCookies(channel: Channel = '135'): Promise<void> {
-  try {
-    const key = getCookieKey(channel);
-    await redis.del(key);
-    console.log(`成功从Redis删除${channel}的Cookie`);
-  } catch (error) {
-    console.error(`从Redis删除${channel}的Cookie失败:`, error);
-  }
-}
-
-// 清除所有渠道的Cookie
-export async function clearAllCookies(): Promise<void> {
-  try {
-    const channels: Channel[] = ['135', '96', 'xiumi'];
-    for (const channel of channels) {
-      await clearCookies(channel);
-    }
-    console.log('成功从Redis删除所有渠道的Cookie');
-  } catch (error) {
-    console.error('从Redis删除所有Cookie失败:', error);
-  }
+export async function login(user: Account, before: () => Promise<void>, http?: Transport, refreshSince = 0, slot?: string) {
+  const current = await cached(user.key);
+  if (current && current.timestamp >= refreshSince) return current;
+  return withLease(user.key + ":lock", 45, async lock => {
+    const found = await cached(user.key);
+    if (found && found.timestamp >= refreshSince) return found;
+    const { channel, login, password } = user;
+    const form = new URLSearchParams(channel === "135" ? {
+      type: "html", state: "postmsg", "data[User][email]": login, "data[User][password]": password,
+      "data[User][referer]": origins[channel] + "/", "data[User][remember_me]": "604800",
+    } : { phone: login, password, remember: "1" });
+    const path = channel === "135" ? "/users/login?inajax=1&team_id=0" : "/login/phone";
+    const reply = await requestSite(channel, origins[channel] + path, {
+      form, http, before: async () => {
+        await limit(user.key, 1);
+        await before();
+        if (await db().get(lock.key) !== lock.owner) throw new Failure(409, "登录锁失效");
+        if (slot && await db().set(slot, lock.owner, { nx: true, ex: 172800 }) !== "OK") {
+          throw new Failure(409, "计划已执行或待核验");
+        }
+      },
+    });
+    const result = jsonReply(reply);
+    if ((channel === "135" ? result.ret !== 0 : result.status !== 1) ||
+        (result.email !== undefined && result.email !== login) ||
+        (result.phone !== undefined && result.phone !== login)) throw new Failure(502, "登录未确认");
+    const next = candidate(user, reply.cookies);
+    const saved = await db().eval(`
+      if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+      if KEYS[3] and redis.call('GET', KEYS[3]) ~= ARGV[1] then return 0 end
+      redis.call('SET', KEYS[2], ARGV[2], 'PX', ARGV[3])
+      if KEYS[3] then redis.call('SET', KEYS[3], 'ok', 'EX', 172800) end
+      return 1
+    `, [lock.key, user.key, ...(slot ? [slot] : [])], [lock.owner, JSON.stringify(next), next.expiresAt - Date.now()]);
+    if (saved !== 1) throw new Failure(409, "会话发布失败");
+    return next;
+  });
 }

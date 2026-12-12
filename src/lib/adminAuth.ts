@@ -1,64 +1,41 @@
-import crypto from "node:crypto";
+import { randomBytes, createHmac } from "node:crypto";
+import { db, Failure, matches, required } from "./security";
 
 export const ADMIN_SESSION_COOKIE = "wx_admin_session";
+export const lifetime = 7 * 86400;
 
-function getAdminPassword(): string {
-  return process.env.ACCESS_CODE_ADMIN_PASSWORD || process.env.ACCESS_CODE_ADMIN_SECRET || "";
+export function password() {
+  return required("ACCESS_CODE_ADMIN_PASSWORD");
 }
 
-function buildSessionValue(password: string): string {
-  return crypto.createHash("sha256").update(`wx-admin:${password}`).digest("hex");
+function key(value: string) {
+  return "wx:admin:" + createHmac("sha256", password()).update(value).digest("hex");
 }
 
-function getCookieValue(cookieHeader: string | null, name: string): string | null {
-  if (!cookieHeader) {
-    return null;
-  }
-
-  const parts = cookieHeader.split(";").map((item) => item.trim());
-  for (const part of parts) {
-    if (!part.startsWith(`${name}=`)) {
-      continue;
-    }
-    return decodeURIComponent(part.slice(name.length + 1));
-  }
-
-  return null;
+function session(request: Request) {
+  return request.headers.get("cookie")?.split(";").map(x => x.trim())
+    .find(s => s.startsWith(ADMIN_SESSION_COOKIE + "="))?.slice(ADMIN_SESSION_COOKIE.length + 1);
 }
 
-export function isAdminRequest(request: Request): boolean {
-  const password = getAdminPassword();
-  if (!password) {
-    return false;
-  }
-
-  const headerSecret = request.headers.get("x-admin-secret");
-  if (headerSecret && headerSecret === password) {
-    return true;
-  }
-
-  const cookieHeader = request.headers.get("cookie");
-  const sessionCookie = getCookieValue(cookieHeader, ADMIN_SESSION_COOKIE);
-  if (!sessionCookie) {
-    return false;
-  }
-
-  return sessionCookie === buildSessionValue(password);
+export async function issueSession(input: string) {
+  if (!matches(input, password())) throw new Failure(401, "密码错误");
+  const token = randomBytes(32).toString("hex");
+  if (await db().set(key(token), "ok", { ex: lifetime }) !== "OK") throw new Failure(503, "登录失败");
+  return token;
 }
 
-export function verifyAdminPassword(input: string): boolean {
-  const password = getAdminPassword();
-  if (!password) {
-    return false;
-  }
-
-  return input === password;
+export async function revoke(request: Request) {
+  const value = session(request);
+  if (value) await db().del(key(value));
 }
 
-export function getAdminSessionToken(): string {
-  return buildSessionValue(getAdminPassword());
+export async function isAdminRequest(request: Request) {
+  const authorization = request.headers.get("x-admin-secret");
+  if (authorization) return matches(authorization, required("ACCESS_CODE_ADMIN_SECRET"));
+  const value = session(request);
+  return !!value && /^[a-f0-9]{64}$/.test(value) && await db().get(key(value)) === "ok";
 }
 
-export function hasAdminPasswordConfigured(): boolean {
-  return Boolean(getAdminPassword());
+export async function admin(request: Request) {
+  if (!await isAdminRequest(request)) throw new Failure(401, "无权限");
 }

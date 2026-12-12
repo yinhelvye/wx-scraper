@@ -1,23 +1,12 @@
-import { NextResponse } from "next/server";
+import { z } from "zod";
 import { listAccessCodes } from "@/lib/accessCodeStore";
-import { isAdminRequest } from "@/lib/adminAuth";
+import { admin } from "@/lib/adminAuth";
+import { api } from "@/lib/security";
 
-export async function GET(request: Request) {
-  if (!isAdminRequest(request)) {
-    return NextResponse.json({ success: false, error: "无权限" }, { status: 401 });
-  }
-
-  try {
-    const data = await listAccessCodes();
-    return NextResponse.json({ success: true, data });
-  } catch (error) {
-    return NextResponse.json(
-      {
-        success: false,
-        error: "查询访问码列表失败",
-        message: error instanceof Error ? error.message : "未知错误",
-      },
-      { status: 500 }
-    );
-  }
+export function GET(request: Request) {
+  return api(async () => {
+    await admin(request);
+    const cursor = new URL(request.url).searchParams.get("cursor") ?? "0";
+    return listAccessCodes(z.string().regex(/^\d{1,20}$/).parse(cursor));
+  });
 }

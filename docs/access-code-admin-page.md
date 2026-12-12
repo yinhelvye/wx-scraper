@@ -1,57 +1,8 @@
-# 访问码管理页设计（管理员）
+# 访问码管理
 
-## 1. 目标
-提供一个仅管理员可访问的后台页面，用于创建、删除访问码，并查看所有访问码的使用情况（已用次数、剩余次数、状态、创建时间），可设置指定 code 永久有效。
+管理员在 `/admin/access-codes` 登录。网页使用 `ACCESS_CODE_ADMIN_PASSWORD`，服务端只保留随机会话摘要，七天到期，退出会撤销当前会话。脚本可单独配置 `ACCESS_CODE_ADMIN_SECRET`，通过 `x-admin-secret` 传递。两种密钥独立，均无默认值。
 
-## 2. 权限模型
-- 管理员密码来源：
-  - `ACCESS_CODE_ADMIN_PASSWORD`（优先）
-  - 或回退到 `ACCESS_CODE_ADMIN_SECRET`
-- 登录方式：管理员在后台页面输入密码，后端校验成功后写入 `HttpOnly` 会话 Cookie。
-- 接口鉴权：
-  - 支持 `x-admin-secret`（脚本/运维调用）
-  - 或管理员会话 Cookie（后台页面调用）
-
-## 3. 页面结构
-路径：`/admin/access-codes`
-
-模块：
-1. 登录卡片（未登录态）
-- 密码输入框
-- 登录按钮
-- 错误提示
-
-2. 列表页（已登录态）
-- 顶部操作：刷新、退出登录
-- 创建区：输入 code（可留空自动生成临时码）、设置可用次数、设置是否永久有效、提交创建
-- 列表字段：
-  - Code
-  - 已用次数（usedCount/maxUses）
-  - 剩余次数
-  - 状态（可用/已失效/已禁用）
-  - 创建时间
-  - 操作（设为永久/取消永久、删除）
-
-## 4. 交互流程
-1. 页面初始化调用 `/api/admin/me` 校验登录状态。
-2. 未登录：显示登录表单。
-3. 登录成功：调用 `/api/access-code/list` 拉取列表。
-4. 管理员可创建 code，也可对已有 code 删除或切换永久状态。
-5. 点击刷新：重新拉取列表。
-6. 点击退出：调用 `/api/admin/logout`，清理会话。
-
-## 5. 关键接口
-- `POST /api/admin/login`
-- `GET /api/admin/me`
-- `POST /api/admin/logout`
-- `POST /api/access-code/create`
-- `GET /api/access-code/list`
-- `PATCH /api/access-code/{code}`
-- `DELETE /api/access-code/{code}`
-
-## 6. 验收标准
-- 未登录时不能看到访问码列表。
-- 密码正确后可查看完整列表。
-- 列表中可清晰看到使用情况。
-- 管理员可以创建 code、删除 code、设置/取消永久有效。
-- 退出登录后，刷新页面回到登录态。
+- 创建使用 `POST /api/access-code/create`。可指定自定义码、正整数额度、永久模式、禁用状态和一项渠道收件人授权。留空时自动生成随机码。请妥善保存创建结果。
+- 仅管理员能通过 `GET /api/access-code/list` 按游标查看可分发的码与使用情况。集合扫描期间新增或删除的码可能要重新扫描才能看到。
+- `PATCH /api/access-code/manage` 在 JSON 请求体提供 code、generation 和要改变的 isPermanent 或 disabled。删除用同一路径的 DELETE，并带上 code 和 generation，避免误改重建的同名码。
+- 访问码本身是持有者凭证。避免通过链接、查询参数、公开日志或工单正文分发。发现泄漏时立即禁用或删除，另行发码。

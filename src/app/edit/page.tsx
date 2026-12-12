@@ -8,33 +8,18 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { QRCode } from "@/components/QRCode";
 
-const PREVIEW_135_URL = "https://www.135editor.com/editor_styles/";
-const PREVIEW_96_URL = "https://bj.96weixin.com/material/tpl/";
-
-// 进度状态类型定义
-type ProcessStep = 'idle' | 'scraping' | 'saving' | 'sending' | 'success' | 'error';
 // 编辑器类型
 type EditorType = "135" | "wechat" | "96";
 // 接收编辑器类型
 type ReceiveEditorType = "135" | "96" | "html" | null;
 type CodePreview = {
   valid: boolean;
+  maxUses: number;
   remainingUses: number;
   usedCount: number;
   isPermanent: boolean;
   reason?: string;
 };
-
-function buildTemplateSourceUrl(editorType: EditorType, templateValue: string): string {
-  const trimmed = templateValue.trim();
-  if (editorType === "135") {
-    return `${PREVIEW_135_URL}${trimmed}?preview=1`;
-  }
-  if (editorType === "96") {
-    return `${PREVIEW_96_URL}${trimmed}.html`;
-  }
-  return trimmed;
-}
 
 export default function EditPage() {
   const [editorType, setEditorType] = useState<EditorType>("135");
@@ -48,25 +33,20 @@ export default function EditPage() {
   const [message, setMessage] = useState<{type: 'success' | 'error' | 'info', text: string} | null>(null);
   const [extractedHtml, setExtractedHtml] = useState<string>("");
   
-  // 进度状态
-  const [processStep, setProcessStep] = useState<ProcessStep>('idle');
-  const [detailedLogs, setDetailedLogs] = useState<string[]>([]);
-
-  // 添加日志
-  const addLog = (log: string) => {
-    setDetailedLogs(prev => [...prev, `${new Date().toLocaleTimeString()}: ${log}`]);
-  };
-
+  const [taskId, setTaskId] = useState("");
+  const [started, setStarted] = useState(false);
   useEffect(() => {
-    const code = new URLSearchParams(window.location.search).get("code");
-    if (code) {
-      setAccessCode(code);
+    const previous = localStorage.getItem("wxTask");
+    if (previous) {
+      setTaskId(previous);
+      setStarted(true);
     }
+    if (location.search) history.replaceState(null, "", location.pathname);
   }, []);
 
   useEffect(() => {
     const normalizedCode = accessCode.trim();
-    if (!normalizedCode) {
+    if (!normalizedCode || taskId) {
       setCodePreview(null);
       setCodeCheckLoading(false);
       return;
@@ -93,7 +73,7 @@ export default function EditPage() {
 
         if (!response.ok || !result.success) {
           setCodePreview({
-            valid: false,
+            valid: false, maxUses: 0,
             remainingUses: result.data?.remainingUses ?? 0,
             usedCount: result.data?.usedCount ?? 0,
             isPermanent: Boolean(result.data?.isPermanent),
@@ -103,7 +83,7 @@ export default function EditPage() {
         }
 
         setCodePreview({
-          valid: true,
+          valid: true, maxUses: result.data.maxUses,
           remainingUses: result.data?.remainingUses ?? 0,
           usedCount: result.data?.usedCount ?? 0,
           isPermanent: Boolean(result.data?.isPermanent),
@@ -111,7 +91,7 @@ export default function EditPage() {
       } catch {
         if (!cancelled) {
           setCodePreview({
-            valid: false,
+            valid: false, maxUses: 0,
             remainingUses: 0,
             usedCount: 0,
             isPermanent: false,
@@ -129,358 +109,39 @@ export default function EditPage() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [accessCode]);
+  }, [accessCode, taskId]);
 
   const handleConfirm = async () => {
-    let extractRecordId: number | null = null;
-    let resultTemplateId = "";
-
-    const updateExtractRecordStatus = async (
-      status: "success" | "failed",
-      errorMessage?: string,
-      templateId?: string
-    ) => {
-      if (!extractRecordId) {
+    if (loading || !receiveEditorType) return;
+    setLoading(true);
+    setExtractedHtml("");
+    setMessage({ type: "info", text: "正在处理，请保留本页。断线后可用相同参数继续。" });
+    try {
+      const id = taskId || Date.now() + "-" + crypto.randomUUID();
+      localStorage.setItem("wxTask", id);
+      setTaskId(id);
+      setStarted(true);
+      const response = await fetch("/api/tasks", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id, resumeOnly: Boolean(taskId), code: accessCode.trim(), site: editorType, source: templateUrl.trim(),
+          channel: receiveEditorType, receiverId: receiveEditorType === "html" ? "" : receiverId.trim(),
+        }),
+        signal: AbortSignal.timeout(85000),
+      });
+      const result = await response.json();
+      if (!response.ok || !result.success || result.data.id !== id) {
+        setMessage({ type: "error", text: result.error || "未确认完成，请继续原任务" });
         return;
       }
-
-      try {
-        await fetch('/api/extract-records/update', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            id: extractRecordId,
-            status,
-            errorMessage,
-            resultTemplateId: templateId,
-          })
-        });
-      } catch {
-        addLog("提取记录状态更新失败");
-      }
-    };
-
-    // 表单验证
-    if (!accessCode.trim()) {
-      setMessage({
-        type: 'error',
-        text: '请输入临时访问码'
-      });
-      return;
-    }
-
-    if (!templateUrl.trim()) {
-      setMessage({
-        type: 'error',
-        text: '请输入模板ID'
-      });
-      return;
-    }
-
-    if (!receiveEditorType) {
-      setMessage({
-        type: 'error',
-        text: '请选择接收方式'
-      });
-      return;
-    }
-
-    if (receiveEditorType !== 'html' && !receiverId.trim()) {
-      setMessage({
-        type: 'error',
-        text: '请输入接收账户ID'
-      });
-      return;
-    }
-
-    // 重置状态
-    setLoading(true);
-    setMessage(null);
-    setExtractedHtml("");
-    setDetailedLogs([]);
-    setProcessStep('idle');
-    const templateSourceUrl = buildTemplateSourceUrl(editorType, templateUrl);
-    
-    try {
-      const extractionId = (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function")
-        ? crypto.randomUUID()
-        : `ext-${Date.now()}`;
-
-      try {
-        const startRecordResponse = await fetch('/api/extract-records/start', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            extractionId,
-            accessCode: accessCode.trim(),
-            editorType,
-            templateCode: templateUrl.trim(),
-            templateSourceUrl,
-            receiverEditorType: receiveEditorType,
-            receiverId: receiverId.trim(),
-          })
-        });
-        const startRecordResult = await startRecordResponse.json();
-        if (startRecordResponse.ok && startRecordResult.success && startRecordResult.data?.id) {
-          extractRecordId = Number(startRecordResult.data.id);
-        } else {
-          addLog("提取记录创建失败，继续执行主流程");
-        }
-      } catch {
-        addLog("提取记录创建失败，继续执行主流程");
-      }
-
-      addLog("开始校验临时访问码...");
-      const codeResponse = await fetch('/api/access-code/consume', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          code: accessCode.trim()
-        })
-      });
-
-      const codeResult = await codeResponse.json();
-      if (!codeResponse.ok || !codeResult.success) {
-        throw new Error(codeResult.error || codeResult.message || "临时访问码无效");
-      }
-
-      setCodePreview({
-        valid: true,
-        remainingUses: codeResult.data?.remainingUses ?? 0,
-        usedCount: codeResult.data?.usedCount ?? 0,
-        isPermanent: Boolean(codeResult.data?.isPermanent),
-      });
-      if (codeResult.data?.isPermanent) {
-        addLog(`访问码校验通过（永久有效），已累计使用 ${codeResult.data?.usedCount ?? 0} 次`);
-      } else {
-        addLog(`访问码校验通过，已使用 ${codeResult.data?.usedCount ?? 0}/2 次，剩余 ${codeResult.data?.remainingUses ?? 0} 次`);
-      }
-
-      // 步骤1: 调用scrape接口获取模板HTML内容
-      setProcessStep('scraping');
-      addLog(`开始获取模板HTML内容...编辑器类型: ${editorType}`);
-      setMessage({
-        type: 'info',
-        text: '正在获取模板HTML内容...'
-      });
-      
-      // 根据编辑器类型设置不同的请求参数
-      let requestUrl = templateSourceUrl;
-      let selector = '';
-      
-      if (editorType === '135') {
-        selector = '#fullpage';
-      } else if (editorType === 'wechat') {
-        selector = '.rich_media_content';
-      } else if (editorType === '96') {
-        selector = '.detail_block'; // 96微信编辑器模板内容选择器
-      }
-      
-      addLog(`使用URL: ${requestUrl}, 选择器: ${selector}`);
-      
-      const scrapeResponse = await fetch('/api/scrape', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          url: requestUrl,
-          selector: selector
-        })
-      });
-      
-      const scrapeResult = await scrapeResponse.json();
-      
-      if (!scrapeResponse.ok || !scrapeResult.content) {
-        throw new Error(scrapeResult.error || scrapeResult.message || "获取模板HTML内容失败");
-      }
-      
-      addLog("模板HTML内容获取成功，内容长度: " + scrapeResult.content.length);
-      
-      // 步骤2: 调用保存接口，根据选择的编辑器类型选择接口
-      setProcessStep('saving');
-      
-      const successResults = [];
-      
-      // 根据选择的接收编辑器类型处理
-      if (receiveEditorType === 'html') {
-          setExtractedHtml(scrapeResult.content);
-          successResults.push("源码已成功提取，你可以直接复制。");
-          addLog("源码提取成功。");
-      } else if (receiveEditorType === '135') {
-        try {
-          const title = `135模板导入-${new Date().toLocaleString()}`;
-          addLog("开始保存模板内容到135编辑器...");
-          
-          setMessage({
-            type: 'info',
-            text: `正在保存模板内容到135编辑器...`
-          });
-          
-          const saveResponse = await fetch('/api/save135', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              content: scrapeResult.content,
-              title: title
-            })
-          });
-          
-          const saveResult = await saveResponse.json();
-          
-          if (!saveResponse.ok || !(saveResult.success || saveResult.data)) {
-            if (saveResult.needLogin) {
-              throw new Error("保存失败，请先登录135编辑器");
-            }
-            throw new Error(saveResult.error || saveResult.message || "保存模板到135编辑器失败");
-          }
-          
-          // 从保存结果中提取模板ID
-          if (!saveResult.data || !saveResult.data.id) {
-            throw new Error("保存到135编辑器成功但未能获取模板ID");
-          }
-          
-          const templateId = saveResult.data.id;
-          resultTemplateId = String(templateId);
-          addLog(`模板内容保存到135编辑器成功，获取到模板ID: ${templateId}`);
-          
-          // 调用send-template接口
-          setProcessStep('sending');
-          addLog(`开始将模板ID ${templateId} 发送给135编辑器用户 ${receiverId}...`);
-          
-          const sendResponse = await fetch('/api/send-template', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              id: templateId,
-              creator: receiverId.trim()
-            })
-          });
-          
-          const sendResult = await sendResponse.json();
-          
-          if (!sendResponse.ok || !sendResult.success) {
-            throw new Error(sendResult.error || sendResult.message || "模板发送到135编辑器失败");
-          }
-          
-          addLog(`模板发送给135编辑器用户成功，模板ID: ${templateId}`);
-          successResults.push(`135编辑器: 成功发送模板ID ${templateId} 到用户 ${receiverId}`);
-          
-        } catch (error) {
-          addLog(`135编辑器处理失败: ${error instanceof Error ? error.message : "未知错误"}`);
-          throw error;
-        }
-      } else if (receiveEditorType === '96') {
-        try {
-          const title = `96微信编辑器导入-${new Date().toLocaleString()}`;
-          addLog("开始保存模板内容到96微信编辑器...");
-          
-          setMessage({
-            type: 'info',
-            text: `正在保存模板内容到96微信编辑器...`
-          });
-          
-          const saveResponse = await fetch('/api/save96', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              content: scrapeResult.content,
-              title: title,
-              to_user: receiverId.trim()
-            })
-          });
-          
-          const saveResult = await saveResponse.json();
-          
-          if (!saveResponse.ok || !(saveResult.success || saveResult.data)) {
-            if (saveResult.needLogin) {
-              throw new Error("保存失败，请先登录96微信编辑器");
-            }
-            throw new Error(saveResult.error || saveResult.message || "保存模板到96微信编辑器失败");
-          }
-          
-          // 从保存结果中提取模板ID
-          const templateId = saveResult.data?.info?.id || saveResult.data?.id || 'unknown';
-          resultTemplateId = String(templateId);
-          
-          addLog(`模板内容保存到96微信编辑器成功，已保存至用户 ${receiverId}，模板ID: ${templateId}`);
-          successResults.push(`96微信编辑器: 成功保存模板ID ${templateId} 到用户 ${receiverId}`);
-          
-        } catch (error) {
-          addLog(`96微信编辑器处理失败: ${error instanceof Error ? error.message : "未知错误"}`);
-          throw error;
-        }
-      }
-      
-      // 全部流程完成
-      setProcessStep('success');
-      
-      if (successResults.length > 0) {
-        await updateExtractRecordStatus("success", undefined, resultTemplateId || undefined);
-        setMessage({
-          type: 'success',
-          text: successResults.join('；\n')
-        });
-      } else {
-        throw new Error("保存操作失败");
-      }
-      
-    } catch (error) {
-      console.error("处理失败", error);
-      await updateExtractRecordStatus("failed", error instanceof Error ? error.message : "未知错误");
-      setProcessStep('error');
-      addLog(`错误: ${error instanceof Error ? error.message : "未知错误"}`);
-      setMessage({
-        type: 'error',
-        text: error instanceof Error ? error.message : "未知错误"
-      });
+      setExtractedHtml(result.data.content ?? "");
+      setMessage({ type: "success", text: result.data.content ? "源码提取完成" : "已确认交付，模板编号 " + result.data.templateId });
+    } catch {
+      setMessage({ type: "error", text: "无法确认结果，请保持参数不变并继续原任务。" });
     } finally {
       setLoading(false);
+      setCodePreview(null);
     }
-  };
-
-  // 生成进度指示器
-  const renderProgressIndicator = () => {
-    const steps = [
-      { key: 'scraping', label: '获取HTML' },
-      { key: 'saving', label: '保存模板' },
-      { key: 'sending', label: '处理完成' }
-    ];
-    
-    return (
-      <div className="flex items-center justify-between mb-4 mt-2">
-        {steps.map((step, index) => (
-          <div key={step.key} className="flex items-center">
-            <div className={`w-8 h-8 rounded-full flex items-center justify-center ${
-              processStep === step.key ? 'bg-blue-500 text-white' : 
-              processStep === 'success' && steps.findIndex(s => s.key === processStep) < index ? 'bg-green-500 text-white' :
-              processStep === 'error' && steps.findIndex(s => s.key === processStep) <= index ? 'bg-red-500 text-white' :
-              steps.findIndex(s => s.key === processStep) > index ? 'bg-green-500 text-white' : 'bg-gray-200 text-gray-500'
-            }`}>
-              {steps.findIndex(s => s.key === processStep) > index || (processStep === 'success' && steps.findIndex(s => s.key === processStep) < index) ? 
-                '✓' : index + 1}
-            </div>
-            <span className="ml-2 text-sm">{step.label}</span>
-            {index < steps.length - 1 && (
-              <div className="h-1 bg-gray-200 w-full mx-2" 
-                   style={{width: '20px'}}></div>
-            )}
-          </div>
-        ))}
-      </div>
-    );
   };
 
   return (
@@ -492,23 +153,23 @@ export default function EditPage() {
         <div className="w-full max-w-md mx-auto">
           <Card className="rounded-3xl overflow-hidden border-0 shadow-lg">
             <div className="p-6 space-y-6">
-              {/* 模板选择部分 */}
+              <fieldset disabled={loading} className="space-y-6">
               <div className="space-y-4">
                 <h2 className="text-lg font-bold border-l-4 border-blue-500 pl-2">模板选择</h2>
 
                 <Input
                   className="rounded-md"
-                  placeholder="输入临时访问码（每个码最多使用2次）"
+                  placeholder="输入访问码"
                   value={accessCode}
                   onChange={(e) => setAccessCode(e.target.value)}
                 />
-                <p className="text-sm text-gray-500">可通过分享链接自动带入，例如 /edit?code=ABCD12</p>
+                <p className="text-sm text-gray-500">续传请重新输入原访问码、来源和接收方式。</p>
                 {codeCheckLoading && <p className="text-sm text-blue-600">正在校验访问码...</p>}
                 {!codeCheckLoading && codePreview?.valid && (
                   <p className="text-sm text-green-600">
                     {codePreview.isPermanent
                       ? `访问码有效（永久有效），已累计使用 ${codePreview.usedCount} 次`
-                      : `访问码有效：已使用 ${codePreview.usedCount}/2 次，剩余 ${codePreview.remainingUses} 次`}
+                      : `访问码有效：已使用 ${codePreview.usedCount}/${codePreview.maxUses} 次，剩余 ${codePreview.remainingUses} 次`}
                   </p>
                 )}
                 {!codeCheckLoading && codePreview && !codePreview.valid && (
@@ -617,8 +278,11 @@ export default function EditPage() {
                 </div>
               </div>
 
-              {/* 进度指示器 - 仅在处理过程中显示 */}
-              {processStep !== 'idle' && renderProgressIndicator()}
+              </fieldset>
+              <p className="text-sm text-gray-600">导出使用服务端共享账号，只能发给访问码绑定的收件人。首次确认扣次，24 小时内可继续同一任务。</p>
+              <Input aria-label="任务编号" maxLength={50} placeholder="继续历史任务时填写原任务编号"
+                value={taskId} disabled={loading} readOnly={started}
+                onChange={e => setTaskId(e.target.value.trim())} />
 
               {/* 消息提示 */}
               {message && (
@@ -631,30 +295,23 @@ export default function EditPage() {
                 </div>
               )}
 
-              {/* 详细日志 - 收起式面板 */}
-              {detailedLogs.length > 0 && (
-                <div className="mt-2 border rounded-md overflow-hidden">
-                  <details>
-                    <summary className="p-2 bg-gray-50 cursor-pointer text-sm font-medium">
-                      详细日志
-                    </summary>
-                    <div className="p-2 bg-gray-50 text-xs text-gray-700 max-h-40 overflow-y-auto">
-                      {detailedLogs.map((log, index) => (
-                        <div key={index} className="mb-1">{log}</div>
-                      ))}
-                    </div>
-                  </details>
-                </div>
-              )}
-
               {/* 确认按钮 */}
               <Button 
                 className="w-full bg-blue-500 hover:bg-blue-600 text-white py-3 rounded-md"
                 onClick={handleConfirm}
-                disabled={loading || codeCheckLoading || Boolean(accessCode.trim() && codePreview && !codePreview.valid)}
+                disabled={loading || !accessCode.trim() || !templateUrl.trim() || (receiveEditorType !== "html" && !receiverId.trim())}
               >
-                {loading ? '处理中...' : '确认'}
+                {loading ? '处理中...' : taskId ? '继续或取回原任务' : '确认并扣次'}
               </Button>
+
+              {taskId && <Button variant="outline" disabled={loading} onClick={() => {
+                if (!confirm("请先核实原任务结果。新任务会再次扣次，可能重复交付。确认新建？")) return;
+                if (localStorage.getItem("wxTask") === taskId) localStorage.removeItem("wxTask");
+                setTaskId("");
+                setStarted(false);
+                setMessage(null);
+                setExtractedHtml("");
+              }}>新建其他任务</Button>}
 
               {/* 源代码输出区域 */}
               {extractedHtml && receiveEditorType === 'html' && (
@@ -667,9 +324,11 @@ export default function EditPage() {
                   />
                   <Button 
                       className="mt-2 text-xs bg-green-500 hover:bg-green-600 self-end" 
-                      onClick={() => {
-                        navigator.clipboard.writeText(extractedHtml);
-                        alert("复制成功！可以去任意地方粘贴。");
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(extractedHtml);
+                          alert("复制成功");
+                        } catch { alert("无法自动复制，请手动全选源码复制。"); }
                       }}
                   >
                       复制源码

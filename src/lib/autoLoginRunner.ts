@@ -1,121 +1,39 @@
-import {
-  acquireAutoLoginLock,
-  appendAutoLoginHistory,
-  getAutoLoginConfig,
-  releaseAutoLoginLock,
-  shouldRunNow,
-  updateAutoLoginLastRun,
-  type AutoLoginChannel,
-} from "@/lib/autoLoginStore";
+import { randomUUID } from "node:crypto";
+import { getAutoLoginConfig, appendHistory, schedule } from "./autoLoginStore";
+import { account, login } from "./cookieStore";
+import { db, Failure, limit } from "./security";
+import type { Transport } from "./upstream";
 
-type RunTrigger = "manual" | "scheduled";
-
-function resolveOrigin(request: Request): string {
-  const url = new URL(request.url);
-  if (url.origin && url.origin !== "null") {
-    return url.origin;
-  }
-
-  if (process.env.VERCEL_URL) {
-    return process.env.VERCEL_URL.startsWith("http")
-      ? process.env.VERCEL_URL
-      : `https://${process.env.VERCEL_URL}`;
-  }
-
-  return "http://localhost:3000";
-}
-
-async function runSingleChannel(origin: string, channel: AutoLoginChannel): Promise<{ channel: AutoLoginChannel; success: boolean; message: string }> {
-  const path = channel === "135" ? "/api/login135" : "/api/login96";
-
-  try {
-    const response = await fetch(new URL(path, origin), {
-      method: "GET",
-      headers: {
-        "x-auto-login": "1",
-      },
-    });
-
-    let message = `HTTP ${response.status}`;
-    let success = response.ok;
-
+export async function run(trigger: "manual" | "scheduled", http?: Transport) {
+  const config = await getAutoLoginConfig();
+  const startedAt = Date.now();
+  const manual = trigger === "manual";
+  const due = manual ? startedAt : schedule(config, startedAt);
+  if (!due || !config.channels.length) return { skipped: true, success: !manual };
+  const all = await Promise.all(config.channels.map(async channel => {
     try {
-      const data = await response.json();
-      if (typeof data?.message === "string") {
-        message = data.message;
-      }
-      if (typeof data?.success === "boolean") {
-        success = success && data.success;
-      }
-      if (!success && typeof data?.error === "string") {
-        message = data.error;
-      }
+      const user = account(channel);
+      const key = `wx:scheduled:${user.id}:${due}`;
+      // 已发出过登录意图的周期禁止自动重放，未发请求的暂时性错误可有限补偿。
+      const progress = manual ? null : await db().get(key);
+      if (progress === "ok") return null;
+      if (progress !== null) return { channel, success: false, message: "该周期登录待核验", skipped: true };
+      if (!manual) await limit(key, 3, 86400);
+      await login(user, async () => {
+        const current = await getAutoLoginConfig();
+        if (current.updatedAt !== config.updatedAt || !current.channels.includes(channel) ||
+          (!manual && !current.enabled)) throw new Failure(409, "配置已更新");
+      }, http, manual ? startedAt : Number.POSITIVE_INFINITY, manual ? undefined : key);
+      return { channel, success: true, message: "会话已确认" };
     } catch {
-      // ignore json parse error
+      return { channel, success: false, message: "未确认，请检查渠道配置或暂停状态" };
     }
-
-    return { channel, success, message };
-  } catch (error) {
-    return {
-      channel,
-      success: false,
-      message: error instanceof Error ? error.message : "请求失败",
-    };
-  }
-}
-
-async function runWithConfig(request: Request, trigger: RunTrigger, forceRun: boolean) {
-  const hasLock = await acquireAutoLoginLock();
-  if (!hasLock) {
-    return {
-      skipped: true,
-      reason: "已有任务执行中",
-    };
-  }
-
-  try {
-    const config = await getAutoLoginConfig();
-    if (!forceRun && !shouldRunNow(config)) {
-      return {
-        skipped: true,
-        reason: "未到执行时间或任务未启用",
-        config,
-      };
-    }
-
-    const origin = resolveOrigin(request);
-    const startedAt = Date.now();
-
-    const results = await Promise.all(config.channels.map((channel) => runSingleChannel(origin, channel)));
-    const success = results.every((item) => item.success);
-    const finishedAt = Date.now();
-
-    await appendAutoLoginHistory({
-      trigger,
-      startedAt,
-      finishedAt,
-      success,
-      results,
-    });
-
-    await updateAutoLoginLastRun(finishedAt);
-
-    return {
-      skipped: false,
-      success,
-      startedAt,
-      finishedAt,
-      results,
-    };
-  } finally {
-    await releaseAutoLoginLock();
-  }
-}
-
-export async function runAutoLoginManual(request: Request) {
-  return runWithConfig(request, "manual", true);
-}
-
-export async function runAutoLoginScheduled(request: Request) {
-  return runWithConfig(request, "scheduled", false);
+  }));
+  const results = all.filter(x => x !== null);
+  if (!results.length) return { skipped: true, success: true };
+  if (results.every(result => "skipped" in result)) return { skipped: true, success: false };
+  const item = { id: randomUUID(), trigger, startedAt, finishedAt: Date.now(),
+    success: results.every(result => result.success), results };
+  await appendHistory(item);
+  return { ...item, skipped: false };
 }

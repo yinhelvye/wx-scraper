@@ -15,12 +15,12 @@ const adminModules = [
   },
   {
     title: "提取记录",
-    desc: "查看模板提取记录，按状态/IP/提取码筛选并分页",
+    desc: "按页查看任务进度、访问码标识和模板编号",
     href: "/admin/extract-records",
   },
   {
     title: "定时登录",
-    desc: "配置每天定时登录刷新Cookie，查看执行历史和当前Cookie",
+    desc: "配置每日登录时间，查看执行历史和会话有效期",
     href: "/admin/auto-login",
   },
 ];

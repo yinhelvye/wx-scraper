@@ -8,6 +8,8 @@ import { AdminShell } from "@/components/admin/AdminShell";
 
 type AccessCodeItem = {
   code: string;
+  generation: string;
+  grant?: { channel: string; receiverId: string };
   maxUses: number;
   remainingUses: number;
   usedCount: number;
@@ -27,15 +29,19 @@ export default function AccessCodeAdminPage() {
   const [newCode, setNewCode] = useState("");
   const [newMaxUses, setNewMaxUses] = useState("2");
   const [newPermanent, setNewPermanent] = useState(false);
+  const [channel, setChannel] = useState("");
+  const [receiver, setReceiver] = useState("");
   const [creating, setCreating] = useState(false);
   const [operatingCode, setOperatingCode] = useState<string | null>(null);
 
-  const loadCodes = useCallback(async () => {
+  const [next, setNext] = useState("0");
+  const [issued, setIssued] = useState("");
+  const loadCodes = useCallback(async (cursor = "0") => {
     setListLoading(true);
     setError(null);
 
     try {
-      const response = await fetch("/api/access-code/list", {
+      const response = await fetch("/api/access-code/list?cursor=" + encodeURIComponent(cursor), {
         method: "GET",
         credentials: "include",
       });
@@ -45,7 +51,8 @@ export default function AccessCodeAdminPage() {
         throw new Error(result.error || result.message || "加载列表失败");
       }
 
-      setCodes(result.data || []);
+      setCodes(result.data.items);
+      setNext(result.data.next);
     } catch (err) {
       setError(err instanceof Error ? err.message : "加载列表失败");
     } finally {
@@ -99,8 +106,8 @@ export default function AccessCodeAdminPage() {
   }, []);
 
   const handleCreateCode = async () => {
-    const maxUses = Number.parseInt(newMaxUses, 10);
-    if (!newPermanent && (!Number.isFinite(maxUses) || maxUses <= 0)) {
+    const maxUses = Number(newMaxUses);
+    if (!newPermanent && (!Number.isSafeInteger(maxUses) || maxUses <= 0)) {
       setError("可用次数必须是正整数");
       return;
     }
@@ -117,6 +124,7 @@ export default function AccessCodeAdminPage() {
           code: newCode.trim() || undefined,
           maxUses: newPermanent ? 2 : maxUses,
           isPermanent: newPermanent,
+          grant: channel ? { channel, receiverId: receiver.trim() } : undefined,
         }),
       });
       const result = await response.json();
@@ -125,7 +133,10 @@ export default function AccessCodeAdminPage() {
         throw new Error(result.error || result.message || "创建失败");
       }
 
+      setIssued(result.data.code);
       setNewCode("");
+      setReceiver("");
+      setChannel("");
       setNewMaxUses("2");
       setNewPermanent(false);
       await loadCodes();
@@ -144,8 +155,10 @@ export default function AccessCodeAdminPage() {
     setOperatingCode(code);
     setError(null);
     try {
-      const response = await fetch(`/api/access-code/${encodeURIComponent(code)}`, {
+      const response = await fetch("/api/access-code/manage", {
         method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code, generation: codes.find(x => x.code === code)?.generation }),
         credentials: "include",
       });
       const result = await response.json();
@@ -167,11 +180,11 @@ export default function AccessCodeAdminPage() {
     setError(null);
 
     try {
-      const response = await fetch(`/api/access-code/${encodeURIComponent(code)}`, {
+      const response = await fetch("/api/access-code/manage", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
-        body: JSON.stringify({ isPermanent: !isPermanent }),
+        body: JSON.stringify({ code, generation: codes.find(x => x.code === code)?.generation, isPermanent: !isPermanent }),
       });
       const result = await response.json();
 
@@ -225,6 +238,7 @@ export default function AccessCodeAdminPage() {
     });
     setAuthed(false);
     setCodes([]);
+    setIssued("");
   };
 
   if (checking) {
@@ -266,7 +280,7 @@ export default function AccessCodeAdminPage() {
       subtitle="创建与维护访问码，控制使用策略"
       onLogout={handleLogout}
       actions={
-        <Button variant="outline" onClick={loadCodes} disabled={listLoading}>
+        <Button variant="outline" onClick={() => loadCodes()} disabled={listLoading}>
           {listLoading ? "刷新中..." : "刷新"}
         </Button>
       }
@@ -299,12 +313,19 @@ export default function AccessCodeAdminPage() {
               />
               永久有效
             </label>
+            <select aria-label="授权渠道" value={channel} onChange={e => setChannel(e.target.value)}>
+              <option value="">仅源码</option>
+              <option value="135">源码及 135 转交</option>
+              <option value="96">源码及 96 保存</option>
+            </select>
+            {channel && <Input value={receiver} onChange={e => setReceiver(e.target.value)} placeholder="授权接收用户数字 ID" />}
             <Button onClick={handleCreateCode} disabled={creating}>
               {creating ? "创建中..." : "创建 code"}
             </Button>
           </div>
         </Card>
 
+        {issued && <p className="break-all">新建访问码 <code>{issued}</code></p>}
         <Card className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
@@ -327,7 +348,7 @@ export default function AccessCodeAdminPage() {
               ) : (
                 codes.map((item) => (
                   <tr key={item.code} className="border-b last:border-b-0">
-                    <td className="p-3 font-mono">{item.code}</td>
+                    <td className="p-3 font-mono">{item.code}<br />{item.grant ? item.grant.channel + " / " + item.grant.receiverId : "仅源码"}</td>
                     <td className="p-3">
                       {item.isPermanent ? item.usedCount : `${item.usedCount}/${item.maxUses}`}
                     </td>
@@ -359,6 +380,10 @@ export default function AccessCodeAdminPage() {
               )}
             </tbody>
           </table>
+          <div className="flex gap-2 p-3">
+            <Button variant="outline" disabled={listLoading} onClick={() => loadCodes()}>首页</Button>
+            <Button disabled={listLoading || next === "0"} onClick={() => loadCodes(next)}>下一页</Button>
+          </div>
         </Card>
       </div>
     </AdminShell>

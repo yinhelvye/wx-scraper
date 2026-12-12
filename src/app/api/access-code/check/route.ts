@@ -1,36 +1,13 @@
-import { NextResponse } from "next/server";
-import { checkAccessCode } from "@/lib/accessCodeStore";
+import { z } from "zod";
+import { codeSchema, lookup } from "@/lib/accessCodeStore";
+import { api, body, Failure, limit } from "@/lib/security";
 
-export async function POST(request: Request) {
-  try {
-    const body = await request.json();
-    const code = body?.code;
-
-    const result = await checkAccessCode(code);
-    if (!result.ok) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: result.reason,
-          data: result.status,
-        },
-        { status: 400 }
-      );
-    }
-
-    return NextResponse.json({
-      success: true,
-      message: "访问码有效",
-      data: result.status,
-    });
-  } catch (error) {
-    return NextResponse.json(
-      {
-        success: false,
-        error: "访问码校验失败",
-        message: error instanceof Error ? error.message : "未知错误",
-      },
-      { status: 500 }
-    );
-  }
+export function POST(request: Request) {
+  return api(async () => {
+    const { code } = z.object({ code: codeSchema }).strict().parse(await body(request));
+    await limit("check", 120);
+    const { quota, meta } = await lookup(code);
+    if (meta.disabled || !quota.remainingUses) throw new Failure(403, "访问码不可用或次数已用完");
+    return quota;
+  });
 }

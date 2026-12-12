@@ -1,17 +1,6 @@
-import { NextResponse } from "next/server";
-import { hasAdminPasswordConfigured, isAdminRequest } from "@/lib/adminAuth";
+import { isAdminRequest } from "@/lib/adminAuth";
+import { api } from "@/lib/security";
 
-export async function GET(request: Request) {
-  if (!hasAdminPasswordConfigured()) {
-    return NextResponse.json(
-      { success: false, authenticated: false, error: "未配置管理员密码" },
-      { status: 500 }
-    );
-  }
-
-  if (!isAdminRequest(request)) {
-    return NextResponse.json({ success: true, authenticated: false }, { status: 200 });
-  }
-
-  return NextResponse.json({ success: true, authenticated: true });
+export function GET(request: Request) {
+  return api(async () => Response.json({ success: true, authenticated: await isAdminRequest(request) }));
 }

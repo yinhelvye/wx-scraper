@@ -1,40 +1,12 @@
-import { NextResponse } from "next/server";
-import { runAutoLoginScheduled } from "@/lib/autoLoginRunner";
+import { api, Failure, matches, required } from "@/lib/security";
+import { run } from "@/lib/autoLoginRunner";
 
-function isCronRequest(request: Request): boolean {
-  const cronSecret = process.env.CRON_SECRET;
-  if (cronSecret) {
-    const auth = request.headers.get("authorization") || "";
-    if (auth === `Bearer ${cronSecret}`) {
-      return true;
+export function GET(request: Request) {
+  return api(async () => {
+    if (!matches(request.headers.get("authorization"), "Bearer " + required("CRON_SECRET"))) {
+      throw new Failure(401, "无权限");
     }
-  }
-
-  const cronHeader = request.headers.get("x-vercel-cron");
-  if (cronHeader === "1") {
-    return true;
-  }
-
-  const userAgent = request.headers.get("user-agent") || "";
-  return userAgent.toLowerCase().includes("vercel-cron");
-}
-
-export async function GET(request: Request) {
-  if (!isCronRequest(request)) {
-    return NextResponse.json({ success: false, error: "无权限" }, { status: 401 });
-  }
-
-  try {
-    const result = await runAutoLoginScheduled(request);
-    return NextResponse.json({ success: true, data: result });
-  } catch (error) {
-    return NextResponse.json(
-      {
-        success: false,
-        error: "定时任务执行失败",
-        message: error instanceof Error ? error.message : "未知错误",
-      },
-      { status: 500 }
-    );
-  }
+    const { success, skipped } = await run("scheduled");
+    return Response.json({ success, skipped }, { status: success ? 200 : 502 });
+  });
 }

@@ -12,11 +12,10 @@ type AutoLoginConfig = {
   minute: number;
   channels: Array<"135" | "96">;
   updatedAt: number;
-  lastRunAt?: number;
 };
 
 type AutoLoginHistoryItem = {
-  id: number;
+  id: string;
   trigger: "manual" | "scheduled";
   startedAt: number;
   finishedAt: number;
@@ -30,9 +29,9 @@ type AutoLoginHistoryItem = {
 
 type AutoLoginCookieItem = {
   channel: "135" | "96";
-  cookieCount: number;
+  unavailable?: boolean;
   timestamp: number;
-  cookiePreview: string;
+  expiresAt?: number;
 };
 
 export default function AutoLoginAdminPage() {
@@ -109,11 +108,11 @@ export default function AutoLoginAdminPage() {
       });
       const result = await response.json();
       if (!response.ok || !result.success) {
-        throw new Error(result.error || result.message || "加载Cookie失败");
+        throw new Error(result.error || result.message || "加载会话状态失败");
       }
       setCookies(result.data || []);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "加载Cookie失败");
+      setError(err instanceof Error ? err.message : "加载会话状态失败");
     } finally {
       setLoadingCookies(false);
     }
@@ -229,7 +228,8 @@ export default function AutoLoginAdminPage() {
       });
       const result = await response.json();
       if (!response.ok || !result.success) {
-        throw new Error(result.error || result.message || "执行失败");
+        await loadHistory(1);
+        throw new Error(result.error || "执行失败");
       }
 
       await Promise.all([loadConfig(), loadHistory(1), loadCookies()]);
@@ -357,37 +357,37 @@ export default function AutoLoginAdminPage() {
           </div>
 
           <div className="text-sm text-gray-600">
-            最近执行时间：{config.lastRunAt ? new Date(config.lastRunAt).toLocaleString() : "暂无"}
+            计划按北京时间执行，每五分钟检查一次。手动执行仅使用已保存的渠道。
           </div>
         </Card>
 
         <Card className="p-4 space-y-3">
           <div className="flex items-center justify-between">
-            <h2 className="text-base font-semibold">当前Cookie</h2>
-            <Button variant="outline" onClick={loadCookies} disabled={loadingCookies}>刷新Cookie</Button>
+            <h2 className="text-base font-semibold">会话状态</h2>
+            <Button variant="outline" onClick={loadCookies} disabled={loadingCookies}>刷新状态</Button>
           </div>
 
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b bg-gray-100 text-left">
                 <th className="p-3">渠道</th>
-                <th className="p-3">Cookie条数</th>
+                <th className="p-3">状态</th>
                 <th className="p-3">更新时间</th>
-                <th className="p-3">预览</th>
+                <th className="p-3">到期时间</th>
               </tr>
             </thead>
             <tbody>
               {cookies.length === 0 ? (
                 <tr>
-                  <td className="p-4 text-center text-gray-500" colSpan={4}>暂无Cookie</td>
+                  <td className="p-4 text-center text-gray-500" colSpan={4}>暂无数据</td>
                 </tr>
               ) : (
                 cookies.map((item) => (
                   <tr key={item.channel} className="border-b last:border-b-0">
                     <td className="p-3">{item.channel}</td>
-                    <td className="p-3">{item.cookieCount}</td>
+                    <td className="p-3">{item.unavailable ? "配置或存储不可用" : item.timestamp ? "已缓存" : "无缓存"}</td>
                     <td className="p-3">{item.timestamp ? new Date(item.timestamp).toLocaleString() : "-"}</td>
-                    <td className="p-3 font-mono text-xs">{item.cookiePreview || "-"}</td>
+                    <td className="p-3 font-mono text-xs">{item.expiresAt ? new Date(item.expiresAt).toLocaleString() : "-"}</td>
                   </tr>
                 ))
               )}

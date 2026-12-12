@@ -13,10 +13,11 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
+  referrer: "no-referrer",
   title: "模板提取工具",
   description: "一键提取并发送135编辑器模板",
   icons: {
-    icon: "https://imgqn.smm.cn/production/usercenter/avatardMcZe20250427005647.png",
+    icon: "/favicon.png",
   },
 };
 
@@ -28,8 +29,6 @@ export default function RootLayout({
   return (
     <html lang="zh-CN">
       <head>
-        <link rel="shortcut icon" type="image/x-icon" href="https://imgqn.smm.cn/production/usercenter/avatardMcZe20250427005647.png" />
-        <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-4589239251162834" crossOrigin="anonymous"></script>
       </head>
       <body
         className={`${geistSans.variable} ${geistMono.variable} antialiased`}

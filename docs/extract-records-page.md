@@ -1,35 +1,8 @@
-# 模板提取记录页设计
+# 提取记录
 
-## 1. 目标
-提供一个仅管理员可访问的记录页，查看每一次模板提取操作，支持按条件搜索与分页浏览。
+`/admin/extract-records` 调用管理员专用的 `GET /api/extract-records/list`，参数为 page 与 pageSize。只批量获取本页任务摘要，每页最多 50 条。索引保留最近 10000 个编号，过期记录不返回，页数按索引计算。旧索引隔离，历史数据需另行受控清理。
 
-## 2. 记录字段
-每次提取写入以下关键信息：
-- IP
-- 提取时间（createdAt）
-- 提取码（accessCode）
-- 来源编辑器类型（editorType）
-- 模板编号（templateCode）
-- 接收编辑器类型（receiverEditorType）
-- 接收账号编号（receiverId）
-- 状态（processing/success/failed）
-- 结果模板ID（resultTemplateId）
-- 错误信息（errorMessage）
-
-## 3. 写入时机
-- 开始提取前：创建记录，状态为 `processing`
-- 提取成功后：更新为 `success`
-- 提取失败后：更新为 `failed`，并写入错误原因
-
-## 4. 页面
-- 路径：`/admin/extract-records`
-- 权限：管理员登录后访问（与访问码管理页共用登录态）
-- 功能：
-  - 条件搜索：提取码、模板编号、接收账号、IP、状态、日期区间
-  - 分页：页码 + 每页条数（10/20/50）
-  - 列表展示：时间、IP、提取码、模板编号、接收账号、状态、结果模板ID、错误信息
-
-## 5. 接口
-- `POST /api/extract-records/start`：创建提取记录
-- `POST /api/extract-records/update`：更新记录状态
-- `GET /api/extract-records/list`：管理员查询记录（支持筛选+分页）
+- 记录只由服务端执行器创建和推进。访问码展示为带密钥的不可逆关联标识，记录不保留原码、IP、来源链接或明文收发账号。
+- 任务签名和版本保护断点，任务及模板归属保留 30 天，清洗后的正文单独保留 24 小时。恢复需要原访问码和相同参数。
+- created 等待采集，extracted 已采集，saved 仅需继续 135 转交，done 可按原授权取回结果。
+- saving 或 sending 长时间未完成时，需按任务编号、时间与模板编号人工对账。请勿直接重置阶段或批量重放。

@@ -1,27 +1,19 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useRef, useMemo, useState } from "react";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { AdminShell } from "@/components/admin/AdminShell";
 
+const stages = {
+  created: "待采集", extracted: "已采集", saving: "保存待确认", saved: "已保存",
+  sending: "转交待确认", done: "已完成",
+};
+
 type ExtractRecord = {
-  id: number;
-  extractionId: string;
-  createdAt: number;
-  updatedAt: number;
-  ip: string;
-  accessCode: string;
-  editorType: string;
-  templateCode: string;
-  templateSourceUrl?: string;
-  senderAccount?: string;
-  receiverEditorType: string;
-  receiverId: string;
-  status: "processing" | "success" | "failed";
-  resultTemplateId?: string;
-  errorMessage?: string;
+  id: string; owner: string; site: string; channel: string; stage: keyof typeof stages;
+  createdAt: number; updatedAt: number; templateId?: string; version: number;
 };
 
 type RecordListResponse = {
@@ -39,16 +31,9 @@ export default function ExtractRecordsAdminPage() {
   const [loginLoading, setLoginLoading] = useState(false);
   const [loading, setLoading] = useState(false);
 
-  const [accessCode, setAccessCode] = useState("");
-  const [templateCode, setTemplateCode] = useState("");
-  const [receiverId, setReceiverId] = useState("");
-  const [status, setStatus] = useState("");
-  const [ip, setIp] = useState("");
-  const [dateFrom, setDateFrom] = useState("");
-  const [dateTo, setDateTo] = useState("");
-
+  const sequence = useRef(0);
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
+  const pageSize = 20;
   const [data, setData] = useState<RecordListResponse>({ items: [], page: 1, pageSize: 10, total: 0 });
 
   const totalPages = useMemo(() => {
@@ -57,6 +42,7 @@ export default function ExtractRecordsAdminPage() {
 
   const loadRecords = useCallback(async (targetPage: number = 1) => {
     const currentPage = targetPage;
+    const seq = ++sequence.current;
     setLoading(true);
     setError(null);
 
@@ -64,14 +50,6 @@ export default function ExtractRecordsAdminPage() {
       const query = new URLSearchParams();
       query.set("page", String(currentPage));
       query.set("pageSize", String(pageSize));
-
-      if (accessCode.trim()) query.set("accessCode", accessCode.trim());
-      if (templateCode.trim()) query.set("templateCode", templateCode.trim());
-      if (receiverId.trim()) query.set("receiverId", receiverId.trim());
-      if (status.trim()) query.set("status", status.trim());
-      if (ip.trim()) query.set("ip", ip.trim());
-      if (dateFrom) query.set("dateFrom", dateFrom);
-      if (dateTo) query.set("dateTo", dateTo);
 
       const response = await fetch(`/api/extract-records/list?${query.toString()}`, {
         method: "GET",
@@ -83,14 +61,15 @@ export default function ExtractRecordsAdminPage() {
         throw new Error(result.error || result.message || "加载提取记录失败");
       }
 
+      if (seq !== sequence.current) return;
       setPage(currentPage);
       setData(result.data);
     } catch (err) {
       setError(err instanceof Error ? err.message : "加载提取记录失败");
     } finally {
-      setLoading(false);
+      if (seq === sequence.current) setLoading(false);
     }
-  }, [accessCode, templateCode, receiverId, status, ip, dateFrom, dateTo, pageSize]);
+  }, [pageSize]);
 
   useEffect(() => {
     const init = async () => {
@@ -196,7 +175,7 @@ export default function ExtractRecordsAdminPage() {
   return (
     <AdminShell
       title="模板提取记录"
-      subtitle="按条件搜索每一次提取行为与结果"
+      subtitle="仅显示新任务。写入待确认时请先人工核对，避免重复交付。"
       onLogout={handleLogout}
       actions={<Button variant="outline" onClick={() => loadRecords(1)} disabled={loading}>刷新</Button>}
     >
@@ -204,111 +183,22 @@ export default function ExtractRecordsAdminPage() {
 
         {error && <p className="text-sm text-red-600">{error}</p>}
 
-        <Card className="p-4 space-y-3">
-          <h2 className="text-base font-semibold">条件搜索</h2>
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-            <Input placeholder="提取码" value={accessCode} onChange={(e) => setAccessCode(e.target.value)} />
-            <Input placeholder="模板编号" value={templateCode} onChange={(e) => setTemplateCode(e.target.value)} />
-            <Input placeholder="接收账号" value={receiverId} onChange={(e) => setReceiverId(e.target.value)} />
-            <Input placeholder="IP" value={ip} onChange={(e) => setIp(e.target.value)} />
-            <select
-              className="h-9 rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-xs"
-              value={status}
-              onChange={(e) => setStatus(e.target.value)}
-            >
-              <option value="">全部状态</option>
-              <option value="processing">处理中</option>
-              <option value="success">成功</option>
-              <option value="failed">失败</option>
-            </select>
-            <Input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} />
-            <Input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} />
-            <div className="flex items-center gap-2">
-              <label className="text-sm text-gray-600">每页</label>
-              <select
-                className="h-9 rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-xs"
-                value={pageSize}
-                onChange={(e) => setPageSize(Number(e.target.value))}
-              >
-                <option value={10}>10</option>
-                <option value={20}>20</option>
-                <option value={50}>50</option>
-              </select>
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            <Button onClick={() => loadRecords(1)} disabled={loading}>{loading ? "查询中..." : "查询"}</Button>
-            <Button
-              variant="outline"
-              onClick={() => {
-                setAccessCode("");
-                setTemplateCode("");
-                setReceiverId("");
-                setStatus("");
-                setIp("");
-                setDateFrom("");
-                setDateTo("");
-                setPage(1);
-              }}
-            >
-              重置
-            </Button>
-          </div>
-        </Card>
-
         <Card className="overflow-x-auto">
           <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b bg-gray-100 text-left">
-                <th className="p-3">时间</th>
-                <th className="p-3">IP</th>
-                <th className="p-3">提取码</th>
-                <th className="p-3">模板编号</th>
-                <th className="p-3">模板链接</th>
-                <th className="p-3">发送账号</th>
-                <th className="p-3">接收账号</th>
-                <th className="p-3">状态</th>
-                <th className="p-3">结果模板ID</th>
-                <th className="p-3">错误信息</th>
+            <thead><tr className="bg-gray-100 text-left">
+              {["更新时间", "任务编号", "访问码标识", "来源", "目标", "阶段", "版本", "模板编号"].map(x =>
+                <th className="p-3" key={x}>{x}</th>)}
+            </tr></thead>
+            <tbody>{data.items.map(item => (
+              <tr key={item.id} className="border-b">
+                <td className="p-3">{new Date(item.updatedAt).toLocaleString()}</td>
+                <td className="p-3 font-mono">{item.id}</td>
+                <td className="p-3 font-mono">{item.owner}</td>
+                <td className="p-3">{item.site}</td><td className="p-3">{item.channel}</td>
+                <td className="p-3">{stages[item.stage]}</td><td className="p-3">{item.version}</td>
+                <td className="p-3">{item.templateId || "-"}</td>
               </tr>
-            </thead>
-            <tbody>
-              {data.items.length === 0 ? (
-                <tr>
-                  <td className="p-6 text-center text-gray-500" colSpan={10}>
-                    暂无记录
-                  </td>
-                </tr>
-              ) : (
-                data.items.map((item) => (
-                  <tr key={item.id} className="border-b last:border-b-0">
-                    <td className="p-3">{new Date(item.createdAt).toLocaleString()}</td>
-                    <td className="p-3">{item.ip}</td>
-                    <td className="p-3 font-mono">{item.accessCode}</td>
-                    <td className="p-3">{item.templateCode}</td>
-                    <td className="p-3">
-                      {item.templateSourceUrl ? (
-                        <a
-                          href={item.templateSourceUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-blue-600 hover:text-blue-700 underline"
-                        >
-                          打开链接
-                        </a>
-                      ) : (
-                        "-"
-                      )}
-                    </td>
-                    <td className="p-3">{item.senderAccount || "-"}</td>
-                    <td className="p-3">{item.receiverEditorType}:{item.receiverId}</td>
-                    <td className="p-3">{item.status}</td>
-                    <td className="p-3">{item.resultTemplateId || "-"}</td>
-                    <td className="p-3 max-w-xs truncate" title={item.errorMessage || ""}>{item.errorMessage || "-"}</td>
-                  </tr>
-                ))
-              )}
-            </tbody>
+            ))}</tbody>
           </table>
         </Card>
 

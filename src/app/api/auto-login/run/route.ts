@@ -1,23 +1,14 @@
-import { NextResponse } from "next/server";
-import { isAdminRequest } from "@/lib/adminAuth";
-import { runAutoLoginManual } from "@/lib/autoLoginRunner";
+import { api, Failure, limit } from "@/lib/security";
+import { admin } from "@/lib/adminAuth";
+import { run } from "@/lib/autoLoginRunner";
 
-export async function POST(request: Request) {
-  if (!isAdminRequest(request)) {
-    return NextResponse.json({ success: false, error: "无权限" }, { status: 401 });
-  }
-
-  try {
-    const result = await runAutoLoginManual(request);
-    return NextResponse.json({ success: true, data: result });
-  } catch (error) {
-    return NextResponse.json(
-      {
-        success: false,
-        error: "执行定时登录失败",
-        message: error instanceof Error ? error.message : "未知错误",
-      },
-      { status: 500 }
-    );
-  }
+export function POST(request: Request) {
+  return api(async () => {
+    await admin(request);
+    await limit("manual", 3);
+    const result = await run("manual");
+    if (result.skipped) throw new Failure(409, "未选择渠道");
+    if (!result.success) throw new Failure(502, "部分或全部渠道未确认，请查看历史");
+    return result;
+  });
 }
